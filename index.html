@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Çeviri Sohbeti">
+  <title>Çeviri Sohbeti</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+    <link rel="icon" type="image/png" href="favicon.png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+</head>
+<body>
+  <main id="app">
+    <section class="pane top flipped" id="pane-top" aria-label="Kamera tarafı">
+      <div class="bar">
+        <select class="lang" id="lang-top" aria-label="Dil seç"></select>
+        <button class="icon-btn" id="flip-top" type="button" aria-label="Ekranı döndür" title="Ekranı döndür">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 12a8.5 8.5 0 1 0 2.9-6.4"/>
+            <path d="M3.5 4.5V9H8"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="clear-top" type="button" aria-label="Sohbeti temizle" title="Sohbeti temizle">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16"/>
+            <path d="M9 7V4.8h6V7"/>
+            <path d="M6.5 7l.9 12.2h9.2L17.5 7"/>
+          </svg>
+        </button>
+      </div>
+      <div class="chat" id="chat-top" aria-live="polite"></div>
+      <form class="composer" id="form-top" autocomplete="off">
+        <textarea id="input-top" rows="1" placeholder="Mesaj yaz…" enterkeyhint="send" aria-label="Mesaj"></textarea>
+        <button class="mic" id="mic-top" type="button" aria-label="Sesle yaz" title="Sesle yaz" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3"/>
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0"/>
+            <path d="M12 17.5V21"/>
+          </svg>
+        </button>
+        <button class="send" type="submit" aria-label="Gönder">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 19V5"/>
+            <path d="M6 11l6-6 6 6"/>
+          </svg>
+        </button>
+      </form>
+    </section>
+
+    <div id="divider" role="separator" aria-orientation="horizontal" aria-label="Bölmeyi sürükleyerek ayarla">
+      <span class="grabber" aria-hidden="true"></span>
+    </div>
+
+    <section class="pane bottom" id="pane-bottom" aria-label="Tuş tarafı">
+      <div class="bar">
+        <select class="lang" id="lang-bottom" aria-label="Dil seç"></select>
+        <button class="icon-btn" id="clear-bottom" type="button" aria-label="Sohbeti temizle" title="Sohbeti temizle">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16"/>
+            <path d="M9 7V4.8h6V7"/>
+            <path d="M6.5 7l.9 12.2h9.2L17.5 7"/>
+          </svg>
+        </button>
+      </div>
+      <div class="chat" id="chat-bottom" aria-live="polite"></div>
+      <form class="composer" id="form-bottom" autocomplete="off">
+        <textarea id="input-bottom" rows="1" placeholder="Mesaj yaz…" enterkeyhint="send" aria-label="Mesaj"></textarea>
+        <button class="mic" id="mic-bottom" type="button" aria-label="Sesle yaz" title="Sesle yaz" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3"/>
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0"/>
+            <path d="M12 17.5V21"/>
+          </svg>
+        </button>
+        <button class="send" type="submit" aria-label="Gönder">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 19V5"/>
+            <path d="M6 11l6-6 6 6"/>
+          </svg>
+        </button>
+      </form>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

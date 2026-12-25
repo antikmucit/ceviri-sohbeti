@@ -1,0 +1,9 @@
+{
+  "name": "Çeviri Sohbeti",
+  "short_name": "Çeviri",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#e9eef4",
+  "theme_color": "#0f766e",
+  "lang": "tr"
+}
