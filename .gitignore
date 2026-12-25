@@ -2,5 +2,7 @@ android/.gradle/
 android/build/
 android/app/build/
 android/app/src/main/assets/www/
+android/app/src/main/assets/whisper-small/
+android/app/libs/
 .idea/
 *.iml

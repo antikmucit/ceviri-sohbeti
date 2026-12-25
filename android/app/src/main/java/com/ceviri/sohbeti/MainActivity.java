@@ -7,12 +7,12 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Bundle;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
@@ -40,6 +40,14 @@ import com.google.mlkit.nl.translate.Translation;
 import com.google.mlkit.nl.translate.Translator;
 import com.google.mlkit.nl.translate.TranslatorOptions;
 
+import com.k2fsa.sherpa.onnx.FeatureConfig;
+import com.k2fsa.sherpa.onnx.OfflineModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineRecognizer;
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
+import com.k2fsa.sherpa.onnx.OfflineRecognizerResult;
+import com.k2fsa.sherpa.onnx.OfflineStream;
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig;
+
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -55,6 +63,8 @@ public class MainActivity extends Activity {
     private static final String TAG = "CeviriSohbeti";
     private static final String START_URL = "https://appassets.androidplatform.net/assets/www/index.html";
     private static final int REQ_MIC = 7;
+    private static final int SAMPLE_RATE = 16000;
+    private static final String WHISPER_DIR = "whisper-small";
 
     private static final String[] OUR_CODES = {
             "tr", "en", "de", "fr", "es", "it", "pt", "ru", "ar", "fa", "el", "nl", "pl",
@@ -108,9 +118,12 @@ public class MainActivity extends Activity {
     private boolean ttsFailed = false;
     private final List<Runnable> ttsQueue = new ArrayList<>();
 
-    private SpeechRecognizer recognizer;
-    private boolean speechActive = false;
-    private String speechSide = null;
+    private OfflineRecognizer whisper;
+    private final Object whisperLock = new Object();
+
+    private AudioRecord audioRecord;
+    private volatile boolean recording = false;
+    private volatile int speechSession = 0;
     private String pendingSpeechSide = null;
     private String pendingSpeechLang = null;
 
@@ -128,6 +141,12 @@ public class MainActivity extends Activity {
         if (detected == null) return null;
         if ("zh".equals(detected)) return "zh-CN";
         return detected;
+    }
+
+    private static String whisperLangCode(String lang) {
+        if (lang == null || lang.isEmpty() || "auto".equals(lang)) return "";
+        if ("zh-CN".equals(lang) || "zh-TW".equals(lang)) return "zh";
+        return lang;
     }
 
     @Override
@@ -167,6 +186,7 @@ public class MainActivity extends Activity {
         });
 
         initTts();
+        new Thread(this::ensureWhisper, "whisper-preload").start();
         webView.loadUrl(START_URL);
         prefetchTranslationModels();
     }
@@ -443,23 +463,97 @@ public class MainActivity extends Activity {
         });
     }
 
-    /* ---------- Konuşmayı yazıya çevirme (Android SpeechRecognizer) ---------- */
+    /* ---------- Konuşmayı yazıya çevirme (Whisper, cihaz üstü) ---------- */
 
-    private String speechTagFor(String lang) {
-        if (lang == null || lang.isEmpty()) return Locale.getDefault().toLanguageTag();
-        String tag = SPEECH_LOCALES.get(lang);
-        return tag == null || tag.isEmpty() ? lang : tag;
+    private boolean ensureWhisper() {
+        synchronized (whisperLock) {
+            if (whisper != null) return true;
+            try {
+                FeatureConfig feat = new FeatureConfig();
+                feat.setSampleRate(SAMPLE_RATE);
+                feat.setFeatureDim(80);
+
+                OfflineWhisperModelConfig wc = new OfflineWhisperModelConfig();
+                wc.setEncoder(WHISPER_DIR + "/small-encoder.int8.onnx");
+                wc.setDecoder(WHISPER_DIR + "/small-decoder.int8.onnx");
+                wc.setLanguage("en");
+                wc.setTask("transcribe");
+
+                OfflineModelConfig mc = new OfflineModelConfig();
+                mc.setWhisper(wc);
+                mc.setTokens(WHISPER_DIR + "/small-tokens.txt");
+                mc.setModelType("whisper");
+                int cpus = Runtime.getRuntime().availableProcessors();
+                mc.setNumThreads(Math.max(2, Math.min(4, cpus)));
+                mc.setProvider("cpu");
+                mc.setDebug(false);
+
+                OfflineRecognizerConfig rc = new OfflineRecognizerConfig();
+                rc.setFeatConfig(feat);
+                rc.setModelConfig(mc);
+                rc.setDecodingMethod("greedy_search");
+
+                whisper = new OfflineRecognizer(getAssets(), rc);
+                Log.d(TAG, "whisper hazır");
+                return true;
+            } catch (Throwable t) {
+                Log.e(TAG, "whisper yüklenemedi", t);
+                whisper = null;
+                return false;
+            }
+        }
+    }
+
+    private String transcribeChunk(float[] samples, String langCode) {
+        OfflineStream stream = null;
+        try {
+            stream = whisper.createStream();
+            stream.setOption("language", langCode == null ? "" : langCode);
+            stream.acceptWaveform(samples, SAMPLE_RATE);
+            whisper.decode(stream);
+            OfflineRecognizerResult r = whisper.getResult(stream);
+            if (r == null || r.getText() == null) return "";
+            return r.getText().trim();
+        } catch (Throwable t) {
+            Log.w(TAG, "whisper decode", t);
+            return "";
+        } finally {
+            if (stream != null) {
+                try {
+                    stream.release();
+                } catch (Exception e) {
+                    /* yoksay */
+                }
+            }
+        }
+    }
+
+    private static double rms(short[] data, int n) {
+        long sum = 0;
+        for (int i = 0; i < n; i++) {
+            int v = data[i];
+            sum += (long) v * v;
+        }
+        return n > 0 ? Math.sqrt((double) sum / n) : 0;
+    }
+
+    private static double rmsOf(float[] data) {
+        double sum = 0;
+        for (int i = 0; i < data.length; i++) {
+            sum += (double) data[i] * data[i];
+        }
+        return data.length > 0 ? Math.sqrt(sum / data.length) : 0;
     }
 
     private void startSpeechInternal(String side, String lang) {
-        if (speechActive || recognizer != null) stopSpeechInternal();
+        stopSpeechInternal();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingSpeechSide = side;
             pendingSpeechLang = lang;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
         }
-        beginRecognition(side, lang);
+        beginRecording(side, lang);
     }
 
     @Override
@@ -471,109 +565,138 @@ public class MainActivity extends Activity {
         pendingSpeechSide = null;
         pendingSpeechLang = null;
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            if (side != null) beginRecognition(side, lang);
+            if (side != null) beginRecording(side, lang);
         } else if (side != null) {
             sendSpeechEvent(side, "error", null);
         }
     }
 
-    private void beginRecognition(final String side, final String lang) {
+    private void beginRecording(final String side, final String lang) {
+        final int mySession = ++speechSession;
         try {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            recognizer.setRecognitionListener(new RecognitionListener() {
-                @Override
-                public void onReadyForSpeech(Bundle params) {
-                    /* boş */
-                }
+            int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int bufSize = Math.max(minBuf * 2, SAMPLE_RATE);
+            AudioRecord rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                rec.release();
+                rec = new AudioRecord(MediaRecorder.AudioSource.MIC,
+                        SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+            }
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                rec.release();
+                sendSpeechEvent(side, "error", null);
+                return;
+            }
+            final AudioRecord recorder = rec;
+            audioRecord = rec;
+            recording = true;
+            recorder.startRecording();
 
-                @Override
-                public void onBeginningOfSpeech() {
-                    /* boş */
-                }
-
-                @Override
-                public void onRmsChanged(float rmsdB) {
-                    /* boş */
-                }
-
-                @Override
-                public void onBufferReceived(byte[] buffer) {
-                    /* boş */
-                }
-
-                @Override
-                public void onEndOfSpeech() {
-                    /* boş */
-                }
-
-                @Override
-                public void onError(int error) {
-                    sendSpeechEvent(side, "error", null);
-                    cleanupSpeech();
-                }
-
-                @Override
-                public void onResults(Bundle results) {
-                    sendSpeechEvent(side, "final", firstResult(results));
-                    cleanupSpeech();
-                }
-
-                @Override
-                public void onPartialResults(Bundle partialResults) {
-                    sendSpeechEvent(side, "partial", firstResult(partialResults));
-                }
-
-                @Override
-                public void onEvent(int eventType, Bundle params) {
-                    /* boş */
-                }
-            });
-
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechTagFor(lang));
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-            intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
-            recognizer.startListening(intent);
-            speechActive = true;
-            speechSide = side;
+            final String langCode = whisperLangCode(lang);
+            Thread t = new Thread(() -> recordLoop(recorder, side, langCode, mySession), "whisper-rec");
+            t.start();
         } catch (Exception e) {
-            Log.w(TAG, "speech start", e);
+            Log.w(TAG, "kayıt başlatılamadı", e);
+            recording = false;
             sendSpeechEvent(side, "error", null);
-            cleanupSpeech();
         }
     }
 
-    private static String firstResult(Bundle bundle) {
-        if (bundle == null) return "";
-        ArrayList<String> list = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        if (list == null || list.isEmpty()) return "";
-        return list.get(0) == null ? "" : list.get(0);
+    private void recordLoop(AudioRecord rec, String side, String langCode, int mySession) {
+        List<short[]> chunks = new ArrayList<>();
+        int totalSamples = 0;
+        int silenceRun = 0;
+        boolean speechStarted = false;
+        int elapsedChunks = 0;
+        final int chunkSize = SAMPLE_RATE / 10;
+        short[] buffer = new short[chunkSize];
+
+        try {
+            while (recording && speechSession == mySession) {
+                int n = rec.read(buffer, 0, buffer.length);
+                if (n <= 0) {
+                    if (n < 0) break;
+                    continue;
+                }
+                short[] copy = new short[n];
+                System.arraycopy(buffer, 0, copy, 0, n);
+                chunks.add(copy);
+                totalSamples += n;
+                elapsedChunks++;
+                double level = rms(copy, n);
+                if (level > 450) {
+                    speechStarted = true;
+                    silenceRun = 0;
+                } else if (speechStarted) {
+                    silenceRun++;
+                }
+                if (speechStarted && silenceRun >= 13) break;
+                if (!speechStarted && elapsedChunks >= 70) break;
+                if (totalSamples >= SAMPLE_RATE * 30) break;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "kayıt döngüsü", e);
+        }
+
+        try {
+            rec.stop();
+        } catch (Exception e) {
+            /* yoksay */
+        }
+        try {
+            rec.release();
+        } catch (Exception e) {
+            /* yoksay */
+        }
+        if (audioRecord == rec) audioRecord = null;
+
+        recording = false;
+        if (speechSession != mySession) return;
+
+        if (!speechStarted || totalSamples < SAMPLE_RATE / 4) {
+            sendSpeechEvent(side, "error", null);
+            return;
+        }
+
+        float[] samples = new float[totalSamples];
+        int off = 0;
+        for (short[] c : chunks) {
+            for (int i = 0; i < c.length; i++) samples[off + i] = c[i] / 32768.0f;
+            off += c.length;
+        }
+
+        if (!ensureWhisper()) {
+            if (speechSession == mySession) sendSpeechEvent(side, "error", null);
+            return;
+        }
+
+        final int maxChunk = SAMPLE_RATE * 14;
+        StringBuilder sb = new StringBuilder();
+        synchronized (whisperLock) {
+            for (int start = 0; start < samples.length; start += maxChunk) {
+                int len = Math.min(maxChunk, samples.length - start);
+                if (len < SAMPLE_RATE / 4) break;
+                float[] part = new float[len];
+                System.arraycopy(samples, start, part, 0, len);
+                if (rmsOf(part) < 0.0015) continue;
+                String text = transcribeChunk(part, langCode);
+                if (text != null && !text.isEmpty()) {
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append(text);
+                }
+            }
+        }
+
+        if (speechSession != mySession) return;
+        String out = sb.toString().trim();
+        if (out.isEmpty()) sendSpeechEvent(side, "error", null);
+        else sendSpeechEvent(side, "final", out);
     }
 
     private void stopSpeechInternal() {
-        if (recognizer != null) {
-            try {
-                recognizer.cancel();
-            } catch (Exception e) {
-                /* yoksay */
-            }
-        }
-        cleanupSpeech();
-    }
-
-    private void cleanupSpeech() {
-        speechActive = false;
-        speechSide = null;
-        if (recognizer != null) {
-            try {
-                recognizer.destroy();
-            } catch (Exception e) {
-                /* yoksay */
-            }
-            recognizer = null;
-        }
+        recording = false;
+        speechSession++;
     }
 
     private void sendSpeechEvent(String side, String type, String text) {
@@ -590,10 +713,18 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        cleanupSpeech();
-        if (pendingSpeechSide != null) {
-            pendingSpeechSide = null;
-            pendingSpeechLang = null;
+        stopSpeechInternal();
+        pendingSpeechSide = null;
+        pendingSpeechLang = null;
+        synchronized (whisperLock) {
+            if (whisper != null) {
+                try {
+                    whisper.release();
+                } catch (Exception e) {
+                    /* yoksay */
+                }
+                whisper = null;
+            }
         }
         if (tts != null) {
             try {

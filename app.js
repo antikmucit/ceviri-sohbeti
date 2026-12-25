@@ -334,6 +334,15 @@
     return chunks;
   }
 
+  const ONLINE_TTS_ALT = {
+    tr: 'tr-TR', en: 'en-US', de: 'de-DE', fr: 'fr-FR', es: 'es-ES', it: 'it-IT',
+    pt: 'pt-PT', ru: 'ru-RU', ar: 'ar-SA', fa: 'fa-IR', el: 'el-GR', nl: 'nl-NL',
+    pl: 'pl-PL', uk: 'uk-UA', ro: 'ro-RO', hu: 'hu-HU', bg: 'bg-BG', cs: 'cs-CZ',
+    sv: 'sv-SE', da: 'da-DK', fi: 'fi-FI', no: 'nb-NO', az: 'az-AZ', sr: 'sr-RS',
+    hr: 'hr-HR', he: 'he-IL', hi: 'hi-IN', ur: 'ur-PK', id: 'id-ID', ms: 'ms-MY',
+    vi: 'vi-VN', th: 'th-TH', ja: 'ja-JP', ko: 'ko-KR'
+  };
+
   function playOnlineSpeech(btn, text, lang, seq) {
     if (typeof window.Audio !== 'function') return false;
     const chunks = splitSpeechChunks(text);
@@ -341,7 +350,11 @@
     stopAudioTts();
     const audio = new Audio();
     audioTts = audio;
-    let idx = 0;
+    const baseLang = String(lang || 'tr');
+    const altLang = ONLINE_TTS_ALT[baseLang] || '';
+    let chunkIdx = 0;
+    let useAlt = false;
+    let attempt = 0;
     const finish = () => {
       if (seq !== webSpeakSeq) return;
       if (speakingBtn === btn) {
@@ -356,24 +369,38 @@
       finish();
       if (side) showToast(side, 'Ses oynatılamadı');
     };
-    const playNext = () => {
+    const playCurrent = () => {
       if (seq !== webSpeakSeq) return;
-      if (idx >= chunks.length) {
+      if (chunkIdx >= chunks.length) {
         finish();
         return;
       }
-      audio.src = 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(chunks[idx])
-        + '&tl=' + encodeURIComponent(String(lang || 'tr'))
+      const myAttempt = ++attempt;
+      const code = useAlt ? altLang : baseLang;
+      audio.src = 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(chunks[chunkIdx])
+        + '&tl=' + encodeURIComponent(code)
         + '&sv=g1&vn=&p=0.5&r=0.5&g=1';
-      idx++;
       const p = audio.play();
-      if (p && typeof p.catch === 'function') p.catch(fail);
+      const onFail = () => {
+        if (seq !== webSpeakSeq || myAttempt !== attempt) return;
+        if (!useAlt && altLang) {
+          useAlt = true;
+          playCurrent();
+          return;
+        }
+        fail();
+      };
+      audio.onerror = onFail;
+      if (p && typeof p.catch === 'function') p.catch(onFail);
     };
-    audio.onended = playNext;
-    audio.onerror = fail;
+    audio.onended = () => {
+      if (seq !== webSpeakSeq) return;
+      chunkIdx++;
+      playCurrent();
+    };
     speakingBtn = btn;
     btn.classList.add('speaking');
-    playNext();
+    playCurrent();
     return true;
   }
 
@@ -978,7 +1005,20 @@
 
   async function translate(text, sl, tl) {
     if (nativeBridge && typeof nativeBridge.translate === 'function') {
-      return translateNative(text, sl, tl);
+      try {
+        return await translateNative(text, sl, tl);
+      } catch (err) {
+        // Cihaz çevirisi yapılamadıysa (model yok vb.) çevrimiçi çeviriyi dene
+        try {
+          const online = await translateGoogle(text, sl, tl);
+          saveCachedTranslation(text, sl, tl, online);
+          return online;
+        } catch (err2) {
+          const cached = lookupCachedTranslation(text, sl, tl);
+          if (cached) return cached;
+          throw err;
+        }
+      }
     }
     try {
       const res = await translateGoogle(text, sl, tl);
@@ -1381,7 +1421,10 @@
       if (res.type === 'final' && p.stopVoice) p.stopVoice();
       return;
     }
-    if (res.type === 'error' && p.stopVoice) p.stopVoice();
+    if (res.type === 'error') {
+      if (p.stopVoice) p.stopVoice();
+      showToast(res.side, 'Ses anlaşılamadı, tekrar dene');
+    }
   };
 
   function syncViewport() {
