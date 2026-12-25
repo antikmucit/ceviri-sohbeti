@@ -224,7 +224,29 @@
     scrollToEnd(side);
   }
 
+  let webSpeakSeq = 0;
+  let audioTts = null;
+
+  function paneSideOf(el) {
+    const pane = el && el.closest ? el.closest('.pane') : null;
+    if (!pane || !pane.id) return null;
+    return pane.id.replace('pane-', '');
+  }
+
+  function stopAudioTts() {
+    if (audioTts) {
+      try {
+        audioTts.pause();
+      } catch (err) {
+        /* yoksay */
+      }
+      audioTts = null;
+    }
+  }
+
   function stopSpeaking() {
+    webSpeakSeq++;
+    stopAudioTts();
     if (speakingBtn) {
       const nativeSpeak = !!(nativeBridge && speakingBtn.dataset.ttsId);
       speakingBtn.classList.remove('speaking');
@@ -249,12 +271,97 @@
   window.__nativeTts = function (res) {
     if (!res) return;
     if (res.type === 'done' || res.type === 'error') {
-      if (speakingBtn && speakingBtn.dataset.ttsId === res.id) {
-        speakingBtn.classList.remove('speaking');
+      const b = speakingBtn;
+      let side = null;
+      if (b && b.dataset.ttsId === res.id) {
+        side = paneSideOf(b);
+        b.classList.remove('speaking');
         speakingBtn = null;
+      }
+      if (res.type === 'error' && res.code === 'NO_VOICE' && side) {
+        showToast(side, 'Ses paketi yok (Ayarlar > Metin okuma)');
       }
     }
   };
+
+  function pickWebVoice(lang) {
+    if (!window.speechSynthesis) return null;
+    try {
+      const voices = window.speechSynthesis.getVoices() || [];
+      if (!voices.length) return null;
+      const norm = String(lang || '').toLowerCase();
+      if (!norm) return voices[0];
+      const base = norm.split('-')[0];
+      let part = null;
+      for (let i = 0; i < voices.length; i++) {
+        const vl = String(voices[i].lang || '').toLowerCase();
+        if (vl === norm) return voices[i];
+        if (!part && vl.split('-')[0] === base) part = voices[i];
+      }
+      return part;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function splitSpeechChunks(text) {
+    const chunks = [];
+    let rest = String(text || '').replace(/\s+/g, ' ').trim();
+    const limit = 170;
+    while (rest.length > limit) {
+      let cut = -1;
+      const seps = ['. ', '! ', '? ', ', ', '; ', ': ', ' '];
+      for (let i = 0; i < seps.length; i++) {
+        const idx = rest.lastIndexOf(seps[i], limit);
+        if (idx > 30) {
+          cut = idx + seps[i].length;
+          break;
+        }
+      }
+      if (cut < 0) cut = limit;
+      chunks.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) chunks.push(rest);
+    return chunks;
+  }
+
+  function playOnlineSpeech(btn, text, lang, seq) {
+    if (typeof window.Audio !== 'function') return false;
+    const chunks = splitSpeechChunks(text);
+    if (!chunks.length) return false;
+    stopAudioTts();
+    const audio = new Audio();
+    audioTts = audio;
+    let idx = 0;
+    const finish = () => {
+      if (seq !== webSpeakSeq) return;
+      if (speakingBtn === btn) {
+        btn.classList.remove('speaking');
+        speakingBtn = null;
+      }
+      if (audioTts === audio) audioTts = null;
+    };
+    const playNext = () => {
+      if (seq !== webSpeakSeq) return;
+      if (idx >= chunks.length) {
+        finish();
+        return;
+      }
+      audio.src = 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(chunks[idx])
+        + '&tl=' + encodeURIComponent(String(lang || 'tr'))
+        + '&sv=g1&vn=&p=0.5&r=0.5&g=1';
+      idx++;
+      const p = audio.play();
+      if (p && typeof p.catch === 'function') p.catch(() => finish());
+    };
+    audio.onended = playNext;
+    audio.onerror = finish;
+    speakingBtn = btn;
+    btn.classList.add('speaking');
+    playNext();
+    return true;
+  }
 
   function speakMessage(btn, text, lang) {
     if (nativeBridge && typeof nativeBridge.speak === 'function') {
@@ -276,29 +383,74 @@
       return;
     }
 
-    const synth = window.speechSynthesis;
-    if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') return;
     if (speakingBtn === btn) {
       stopSpeaking();
       return;
     }
     stopSpeaking();
+
+    const seq = webSpeakSeq;
+    const synth = window.speechSynthesis;
+    const voice = pickWebVoice(lang);
+
+    if (!synth || typeof window.SpeechSynthesisUtterance !== 'function' || !voice) {
+      playOnlineSpeech(btn, text, lang, seq);
+      return;
+    }
+
     const utter = new SpeechSynthesisUtterance(text);
-    if (lang) utter.lang = lang;
+    try {
+      utter.voice = voice;
+    } catch (err) {
+      /* yoksay */
+    }
+    utter.lang = voice.lang || lang || 'tr-TR';
+    let started = false;
+    let fellBack = false;
+
     const clear = () => {
+      if (seq !== webSpeakSeq) return;
       if (speakingBtn === btn) {
         btn.classList.remove('speaking');
         speakingBtn = null;
       }
     };
-    utter.onend = clear;
-    utter.onerror = clear;
+
+    const fallback = () => {
+      if (fellBack || started || seq !== webSpeakSeq) return;
+      fellBack = true;
+      try {
+        synth.cancel();
+      } catch (err) {
+        /* yoksay */
+      }
+      playOnlineSpeech(btn, text, lang, seq);
+    };
+
+    const fallbackTimer = setTimeout(fallback, 900);
+
+    utter.onstart = () => {
+      started = true;
+      clearTimeout(fallbackTimer);
+    };
+    utter.onend = () => {
+      clearTimeout(fallbackTimer);
+      clear();
+    };
+    utter.onerror = () => {
+      clearTimeout(fallbackTimer);
+      if (seq !== webSpeakSeq) return;
+      if (!started) fallback();
+      else clear();
+    };
+
     speakingBtn = btn;
     btn.classList.add('speaking');
     try {
       synth.speak(utter);
     } catch (err) {
-      clear();
+      clearTimeout(fallbackTimer);
+      fallback();
     }
   }
 
@@ -385,6 +537,7 @@
 
   function openMessageMenu(side, msg) {
     closeMenu();
+    closeThemeMenu();
     const p = panes[side];
     openMenu = { side, msg, text: msg.textContent };
     msg.classList.add('selected');
@@ -438,6 +591,265 @@
       }
       openMessageMenu(side, msg);
     });
+  }
+
+  /* ---------- Görünüm: renk paleti ve akşam teması ---------- */
+
+  const THEME_KEY = 'ceviri-sohbeti-theme';
+  const PALETTES = [
+    { id: 'teal', name: 'Yeşil', hue: 175 },
+    { id: 'blue', name: 'Mavi', hue: 212 },
+    { id: 'purple', name: 'Mor', hue: 265 },
+    { id: 'rose', name: 'Gül', hue: 338 },
+    { id: 'amber', name: 'Turuncu', hue: 28 },
+    { id: 'green', name: 'Çimen', hue: 135 }
+  ];
+  const themeState = { dark: false, palette: 'teal', customHue: null };
+  let openThemeSide = null;
+
+  const MOON_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg>';
+  const SUN_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4"/><path d="M12 19.1v2.4"/><path d="M2.5 12h2.4"/><path d="M19.1 12h2.4"/><path d="M5.3 5.3l1.7 1.7"/><path d="M17 17l1.7 1.7"/><path d="M18.7 5.3L17 7"/><path d="M7 17l-1.7 1.7"/></svg>';
+
+  function hsl(h, s, l) {
+    return 'hsl(' + h + ' ' + s + '% ' + l + '%)';
+  }
+
+  function hexToHue(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+    if (!m) return 175;
+    const n = parseInt(m[1], 16);
+    const r = ((n >> 16) & 255) / 255;
+    const g = ((n >> 8) & 255) / 255;
+    const b = (n & 255) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    if (d === 0) return 175;
+    let h;
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+    return Math.round(h);
+  }
+
+  function hslToHex(h, s, l) {
+    s /= 100;
+    l /= 100;
+    const k = (n) => (n + h / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    const to = (x) => Math.round(x * 255).toString(16).padStart(2, '0');
+    return '#' + to(f(0)) + to(f(8)) + to(f(4));
+  }
+
+  function themeHue() {
+    if (themeState.palette === 'custom') {
+      return typeof themeState.customHue === 'number' && isFinite(themeState.customHue) ? themeState.customHue : 175;
+    }
+    const p = PALETTES.find((x) => x.id === themeState.palette) || PALETTES[0];
+    return p.hue;
+  }
+
+  function themeVars(hue, dark) {
+    if (dark) {
+      return {
+        '--bg': hsl(hue, 16, 10),
+        '--pane': hsl(hue, 16, 14),
+        '--bar': hsl(hue, 16, 17),
+        '--line': hsl(hue, 14, 27),
+        '--text': hsl(hue, 20, 93),
+        '--muted': hsl(hue, 10, 66),
+        '--accent': hsl(hue, 55, 45),
+        '--accent-press': hsl(hue, 55, 38),
+        '--own-bg': hsl(hue, 55, 42),
+        '--own-text': '#ffffff',
+        '--other-bg': hsl(hue, 14, 21),
+        '--other-border': hsl(hue, 13, 31),
+        '--input-bg': hsl(hue, 14, 19),
+        '--input-focus-bg': hsl(hue, 14, 24),
+        '--placeholder': hsl(hue, 10, 52),
+        '--chip-bg': hsl(hue, 14, 23),
+        '--tag-bg': hsl(hue, 35, 20),
+        '--tag-border': hsl(hue, 35, 32),
+        '--tag-text': hsl(hue, 60, 78),
+        '--error-bg': hsl(hue, 40, 18),
+        '--error-border': hsl(hue, 40, 32),
+        '--danger': hsl(0, 70, 72),
+        '--toast-bg': hsl(hue, 15, 88),
+        '--toast-text': hsl(hue, 18, 12),
+        '--grabber': hsl(hue, 10, 55)
+      };
+    }
+    return {
+      '--bg': hsl(hue, 22, 92),
+      '--pane': hsl(hue, 28, 97),
+      '--bar': hsl(hue, 30, 99),
+      '--line': hsl(hue, 20, 86),
+      '--text': hsl(hue, 30, 13),
+      '--muted': hsl(hue, 12, 44),
+      '--accent': hsl(hue, 62, 32),
+      '--accent-press': hsl(hue, 62, 26),
+      '--own-bg': hsl(hue, 62, 32),
+      '--own-text': '#ffffff',
+      '--other-bg': '#ffffff',
+      '--other-border': hsl(hue, 20, 87),
+      '--input-bg': hsl(hue, 25, 95),
+      '--input-focus-bg': '#ffffff',
+      '--placeholder': hsl(hue, 12, 58),
+      '--chip-bg': hsl(hue, 25, 93),
+      '--tag-bg': hsl(hue, 55, 88),
+      '--tag-border': hsl(hue, 50, 78),
+      '--tag-text': hsl(hue, 62, 28),
+      '--error-bg': hsl(0, 86, 97),
+      '--error-border': hsl(0, 86, 88),
+      '--danger': hsl(0, 70, 42),
+      '--toast-bg': hsl(hue, 30, 13),
+      '--toast-text': '#ffffff',
+      '--grabber': hsl(hue, 12, 62)
+    };
+  }
+
+  function applyTheme() {
+    const hue = themeHue();
+    const dark = !!themeState.dark;
+    const vars = themeVars(hue, dark);
+    const root = document.documentElement;
+    const keys = Object.keys(vars);
+    for (let i = 0; i < keys.length; i++) {
+      root.style.setProperty(keys[i], vars[keys[i]]);
+    }
+    root.style.colorScheme = dark ? 'dark' : 'light';
+    updateThemeUi();
+  }
+
+  function updateThemeUi() {
+    const dark = !!themeState.dark;
+    for (const side of ['top', 'bottom']) {
+      const p = panes[side];
+      if (!p || !p.themeMenu) continue;
+      const toggle = p.themeMenu.querySelector('.theme-toggle');
+      toggle.innerHTML = (dark ? SUN_SVG : MOON_SVG) + '<span>' + (dark ? 'Gündüz teması' : 'Akşam teması') + '</span>';
+      const swatches = p.themeMenu.querySelectorAll('.swatch[data-palette]');
+      for (let i = 0; i < swatches.length; i++) {
+        const sw = swatches[i];
+        const on = sw.dataset.palette === themeState.palette;
+        sw.classList.toggle('selected', on);
+        sw.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      const customWrap = p.themeMenu.querySelector('.swatch-custom');
+      if (customWrap) {
+        customWrap.classList.toggle('selected', themeState.palette === 'custom');
+        customWrap.setAttribute('aria-pressed', themeState.palette === 'custom' ? 'true' : 'false');
+        const input = customWrap.querySelector('input');
+        if (input) input.value = hslToHex(themeHue(), 65, 45);
+      }
+    }
+  }
+
+  function saveTheme() {
+    try {
+      localStorage.setItem(THEME_KEY, JSON.stringify({
+        dark: !!themeState.dark,
+        palette: themeState.palette,
+        customHue: themeState.customHue
+      }));
+    } catch (err) {
+      /* yoksay */
+    }
+  }
+
+  function closeThemeMenu() {
+    if (!openThemeSide) return;
+    const p = panes[openThemeSide];
+    if (p && p.themeMenu) p.themeMenu.hidden = true;
+    openThemeSide = null;
+  }
+
+  function openThemeMenu(side) {
+    closeThemeMenu();
+    closeMenu();
+    const p = panes[side];
+    p.themeMenu.hidden = false;
+    openThemeSide = side;
+  }
+
+  function setupThemeMenu(side) {
+    const p = panes[side];
+    const btn = document.getElementById('theme-' + side);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'theme-menu';
+    wrap.hidden = true;
+
+    let swatches = '';
+    for (const pal of PALETTES) {
+      swatches += '<button type="button" class="swatch" data-palette="' + pal.id + '" aria-label="' + pal.name + '" title="' + pal.name + '" style="--sw:' + hsl(pal.hue, 55, 45) + '"></button>';
+    }
+    wrap.innerHTML = '<div class="theme-menu-backdrop"></div>'
+      + '<div class="theme-menu-card" role="dialog" aria-label="Görünüm">'
+      + '<div class="theme-row"><span class="theme-label">Tema</span>'
+      + '<button type="button" class="theme-toggle" aria-label="Gündüz veya akşam teması"></button></div>'
+      + '<div class="theme-row"><span class="theme-label">Arka plan rengi</span>'
+      + '<div class="swatches">' + swatches
+      + '<label class="swatch swatch-custom" title="Özel renk"><input type="color" aria-label="Özel renk"></label>'
+      + '</div></div>'
+      + '</div>';
+
+    p.root.appendChild(wrap);
+    p.themeMenu = wrap;
+
+    wrap.querySelector('.theme-menu-backdrop').addEventListener('click', closeThemeMenu);
+
+    wrap.querySelector('.theme-toggle').addEventListener('click', () => {
+      themeState.dark = !themeState.dark;
+      saveTheme();
+      applyTheme();
+    });
+
+    const presetBtns = wrap.querySelectorAll('.swatch[data-palette]');
+    for (let i = 0; i < presetBtns.length; i++) {
+      const sw = presetBtns[i];
+      sw.addEventListener('click', () => {
+        themeState.palette = sw.dataset.palette;
+        saveTheme();
+        applyTheme();
+      });
+    }
+
+    const custom = wrap.querySelector('.swatch-custom input');
+    const onCustom = () => {
+      themeState.palette = 'custom';
+      themeState.customHue = hexToHue(custom.value);
+      saveTheme();
+      applyTheme();
+    };
+    custom.addEventListener('input', onCustom);
+    custom.addEventListener('change', onCustom);
+
+    btn.addEventListener('click', () => {
+      if (openThemeSide === side) closeThemeMenu();
+      else openThemeMenu(side);
+    });
+  }
+
+  function loadTheme() {
+    try {
+      const raw = localStorage.getItem(THEME_KEY);
+      const saved = raw ? JSON.parse(raw) : null;
+      if (saved && typeof saved === 'object') {
+        themeState.dark = !!saved.dark;
+        const pal = PALETTES.find((x) => x.id === saved.palette);
+        if (pal) themeState.palette = pal.id;
+        else if (saved.palette === 'custom') themeState.palette = 'custom';
+        else themeState.palette = 'teal';
+        themeState.customHue = typeof saved.customHue === 'number' && isFinite(saved.customHue) ? saved.customHue : null;
+      }
+    } catch (err) {
+      /* yoksay */
+    }
+    applyTheme();
   }
 
   function parseGoogle(data) {
@@ -971,7 +1383,10 @@
   setupVoice('bottom');
   setupMessageMenu('top');
   setupMessageMenu('bottom');
+  setupThemeMenu('top');
+  setupThemeMenu('bottom');
   setupDivider();
+  loadTheme();
   loadState();
 
   document.getElementById('clear-top').addEventListener('click', clearAll);

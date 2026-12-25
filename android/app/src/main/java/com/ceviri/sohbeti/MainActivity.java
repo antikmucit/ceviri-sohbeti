@@ -15,6 +15,7 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.util.Log;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
@@ -326,6 +327,11 @@ public class MainActivity extends Activity {
                     public void onError(String utteranceId) {
                         sendTtsEvent(utteranceId, "error");
                     }
+
+                    @Override
+                    public void onError(String utteranceId, int errorCode) {
+                        sendTtsEvent(utteranceId, "error", "TTS_" + errorCode);
+                    }
                 });
             } else {
                 ttsFailed = true;
@@ -337,36 +343,90 @@ public class MainActivity extends Activity {
     }
 
     private void sendTtsEvent(String id, String type) {
+        sendTtsEvent(id, type, null);
+    }
+
+    private void sendTtsEvent(String id, String type, String code) {
         try {
             JSONObject o = new JSONObject();
             o.put("id", id);
             o.put("type", type);
+            if (code != null) o.put("code", code);
             sendToJs("window.__nativeTts && window.__nativeTts(" + o.toString() + ")");
         } catch (Exception e) {
             Log.w(TAG, "tts event", e);
         }
     }
 
+    private boolean applyTtsVoice(String lang) {
+        String tag = SPEECH_LOCALES.get(lang == null ? "" : lang);
+        if (tag == null || tag.isEmpty()) tag = lang == null ? "" : lang;
+        if (tag.isEmpty()) tag = "tr-TR";
+        Locale wanted = Locale.forLanguageTag(tag);
+        String wantLang = wanted.getLanguage().toLowerCase(Locale.ROOT);
+        String wantCountry = wanted.getCountry().toLowerCase(Locale.ROOT);
+
+        try {
+            List<Voice> voices = tts.getVoices();
+            if (voices != null && !voices.isEmpty()) {
+                Voice bestLocalExact = null;
+                Voice bestAnyExact = null;
+                Voice bestLocal = null;
+                Voice bestAny = null;
+                for (Voice v : voices) {
+                    Locale vl = v.getLocale();
+                    if (vl == null) continue;
+                    if (!vl.getLanguage().equalsIgnoreCase(wantLang)) continue;
+                    boolean exact = !wantCountry.isEmpty() && vl.getCountry().equalsIgnoreCase(wantCountry);
+                    boolean local = !v.isNetworkConnectionRequired();
+                    if (exact && local) {
+                        bestLocalExact = v;
+                        break;
+                    }
+                    if (exact && bestAnyExact == null) bestAnyExact = v;
+                    if (local && bestLocal == null) bestLocal = v;
+                    if (bestAny == null) bestAny = v;
+                }
+                Voice pick = bestLocalExact != null ? bestLocalExact
+                        : (bestAnyExact != null ? bestAnyExact
+                        : (bestLocal != null ? bestLocal : bestAny));
+                if (pick != null) {
+                    try {
+                        if (tts.setVoice(pick) == TextToSpeech.SUCCESS) return true;
+                    } catch (Exception e) {
+                        Log.w(TAG, "setVoice", e);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "voices", e);
+        }
+
+        int r = tts.setLanguage(wanted);
+        if (r >= TextToSpeech.LANG_AVAILABLE) return true;
+        if (!wantCountry.isEmpty()) {
+            int r2 = tts.setLanguage(new Locale(wantLang));
+            if (r2 >= TextToSpeech.LANG_AVAILABLE) return true;
+        }
+        return false;
+    }
+
     private void doSpeak(final String id, final String text, final String lang) {
         runOnUiThread(() -> {
             if (!ttsReady) {
                 if (ttsFailed) {
-                    sendTtsEvent(id, "error");
+                    sendTtsEvent(id, "error", "NO_ENGINE");
                 } else {
                     ttsQueue.add(() -> doSpeak(id, text, lang));
                 }
                 return;
             }
-            String tag = SPEECH_LOCALES.get(lang == null ? "" : lang);
-            if (tag == null || tag.isEmpty()) tag = lang == null ? "" : lang;
-            if (tag.isEmpty()) tag = "tr-TR";
-            int availability = tts.setLanguage(Locale.forLanguageTag(tag));
-            if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
-                sendTtsEvent(id, "error");
+            if (!applyTtsVoice(lang)) {
+                sendTtsEvent(id, "error", "NO_VOICE");
                 return;
             }
             int res = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
-            if (res != TextToSpeech.SUCCESS) sendTtsEvent(id, "error");
+            if (res != TextToSpeech.SUCCESS) sendTtsEvent(id, "error", "SPEAK_FAILED");
         });
     }
 
