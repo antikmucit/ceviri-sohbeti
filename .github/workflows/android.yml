@@ -29,7 +29,7 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --console=plain
 
       - name: Show APK details
         run: ls -lh android/app/build/outputs/apk/debug/

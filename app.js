@@ -278,8 +278,16 @@
         b.classList.remove('speaking');
         speakingBtn = null;
       }
-      if (res.type === 'error' && res.code === 'NO_VOICE' && side) {
-        showToast(side, 'Ses paketi yok (Ayarlar > Metin okuma)');
+      if (res.type === 'error' && b && side) {
+        // Cihazın o dil için sesi yok ya da okuma başarısız: internetten gelen sesle dene
+        const row = b.closest ? b.closest('.msg-row') : null;
+        const msgEl = row ? row.querySelector('.msg') : null;
+        const text = msgEl ? msgEl.textContent : '';
+        const lang = b.dataset.lang || '';
+        const started = !!(text && playOnlineSpeech(b, text, lang, webSpeakSeq));
+        if (!started) {
+          showToast(side, res.code === 'NO_VOICE' ? 'Ses paketi yok (Ayarlar > Metin okuma)' : 'Ses oynatılamadı');
+        }
       }
     }
   };
@@ -342,6 +350,12 @@
       }
       if (audioTts === audio) audioTts = null;
     };
+    const fail = () => {
+      if (seq !== webSpeakSeq) return;
+      const side = paneSideOf(btn);
+      finish();
+      if (side) showToast(side, 'Ses oynatılamadı');
+    };
     const playNext = () => {
       if (seq !== webSpeakSeq) return;
       if (idx >= chunks.length) {
@@ -353,10 +367,10 @@
         + '&sv=g1&vn=&p=0.5&r=0.5&g=1';
       idx++;
       const p = audio.play();
-      if (p && typeof p.catch === 'function') p.catch(() => finish());
+      if (p && typeof p.catch === 'function') p.catch(fail);
     };
     audio.onended = playNext;
-    audio.onerror = finish;
+    audio.onerror = fail;
     speakingBtn = btn;
     btn.classList.add('speaking');
     playNext();
