@@ -368,7 +368,7 @@ public class MainActivity extends Activity {
         String wantCountry = wanted.getCountry().toLowerCase(Locale.ROOT);
 
         try {
-            List<Voice> voices = tts.getVoices();
+            Set<Voice> voices = tts.getVoices();
             if (voices != null && !voices.isEmpty()) {
                 Voice bestLocalExact = null;
                 Voice bestAnyExact = null;
